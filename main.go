@@ -122,8 +122,8 @@ func onReady() {
 	mDaysOff := systray.AddMenuItem("Holidays & Leaves", "Mark holidays and leaves; they are excluded from working days")
 	mTodayHoliday := mDaysOff.AddSubMenuItem("Mark Today as Holiday", "")
 	mTodayLeave := mDaysOff.AddSubMenuItem("Mark Today as Leave", "")
-	mDateHoliday := mDaysOff.AddSubMenuItem("Mark Holiday for Date…", "Dates from the start of this month to 3 months ahead")
-	mDateLeave := mDaysOff.AddSubMenuItem("Mark Leave for Date…", "Dates from the start of this month to 3 months ahead")
+	mDateHoliday := mDaysOff.AddSubMenuItem("Mark Holiday for Date or Range…", "A date or a range of dates, from the start of this month to 3 months ahead")
+	mDateLeave := mDaysOff.AddSubMenuItem("Mark Leave for Date or Range…", "A date or a range of dates, from the start of this month to 3 months ahead")
 	mDaysOffHeader := mDaysOff.AddSubMenuItem("Marked dates (click to remove):", "")
 	mDaysOffHeader.Disable()
 	daysOffRows := make([]*systray.MenuItem, maxDaysOffRows)
@@ -284,9 +284,15 @@ func onReady() {
 		}
 	}
 
-	// markDayOff records a holiday or leave and refreshes the menu.
-	markDayOff := func(kind policy.OffKind, date string) {
-		if off.Mark(kind, date) {
+	// markDayOff records one or more dates as a holiday or leave and refreshes the menu.
+	markDayOff := func(kind policy.OffKind, dates ...string) {
+		modified := false
+		for _, date := range dates {
+			if off.Mark(kind, date) {
+				modified = true
+			}
+		}
+		if modified {
 			if saveErr := off.Save(); saveErr != nil {
 				fmt.Fprintf(os.Stderr, "daysoff save error: %v\n", saveErr)
 			}
@@ -294,23 +300,55 @@ func onReady() {
 		updateMenu()
 	}
 
-	// promptDayOff asks for a date and marks it if it falls inside the allowed window.
+	// promptDayOff asks for a date or a date range and marks it if it falls inside the
+	// allowed window. A range marks only its weekdays, after a confirmation, and leaves
+	// dates already marked as the other kind untouched.
 	promptDayOff := func(kind policy.OffKind) {
 		nowIST := time.Now().In(ist)
 		label := offKindLabel(kind)
-		dateStr, err := config.PromptDateWith(
-			fmt.Sprintf("Enter date to mark as %s (DD/MM/YYYY):", strings.ToLower(label)),
+		input, err := config.PromptText(
+			fmt.Sprintf("Enter a date (DD/MM/YYYY) or a range (DD/MM/YYYY - DD/MM/YYYY) to mark as %s:", strings.ToLower(label)),
 			"Mark "+label, "Mark", nowIST.Format("02/01/2006"))
 		if err != nil {
 			return
 		}
+		start, end, err := config.ParseDateRange(input)
+		if err != nil {
+			config.ShowAlert("Enter a date as DD/MM/YYYY, or a range as DD/MM/YYYY - DD/MM/YYYY with the earlier date first.")
+			return
+		}
 		from, to := daysOffWindow(nowIST)
-		if dateStr < from || dateStr > to {
+		if start < from || end > to {
 			config.ShowAlert(fmt.Sprintf("Holidays and leaves can only be marked from %s (start of this month) to %s (3 months from today).",
 				prettyDate(from), prettyDate(to)))
 			return
 		}
-		markDayOff(kind, dateStr)
+		if start == end {
+			markDayOff(kind, start)
+			return
+		}
+		days, kept := off.RangeToMark(kind, start, end)
+		if len(days) == 0 {
+			config.ShowAlert(fmt.Sprintf("There are no weekdays to mark between %s and %s.", prettyDate(start), prettyDate(end)))
+			return
+		}
+		noun := "weekdays"
+		if len(days) == 1 {
+			noun = "weekday"
+		}
+		message := fmt.Sprintf("Mark %d %s as %s, %s to %s?",
+			len(days), noun, strings.ToLower(label), prettyDate(start), prettyDate(end))
+		if kept > 0 {
+			otherLabel := offKindLabel(policy.Holiday)
+			if kind == policy.Holiday {
+				otherLabel = offKindLabel(policy.Leave)
+			}
+			message += fmt.Sprintf(" %d already marked as %s will stay as marked.", kept, strings.ToLower(otherLabel))
+		}
+		if !config.PromptConfirm(message, "Mark") {
+			return
+		}
+		markDayOff(kind, days...)
 	}
 
 	// Initial check

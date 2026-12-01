@@ -101,6 +101,28 @@ func (s *Store) Mark(kind policy.OffKind, date string) bool {
 	return modified
 }
 
+// RangeToMark returns the dates that marking from..to (ISO strings, inclusive) as kind
+// should mark: every Mon–Fri date except those already marked as the other kind, which
+// keep their mark so that a leave spanning a holiday does not overwrite it.
+// kept is the number of such dates. The store is not modified.
+func (s *Store) RangeToMark(kind policy.OffKind, from, to string) (dates []string, kept int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	other := s.Holidays
+	if kind == policy.Holiday {
+		other = s.Leaves
+	}
+	for _, d := range Weekdays(from, to) {
+		if contains(other, d) {
+			kept++
+			continue
+		}
+		dates = append(dates, d)
+	}
+	return dates, kept
+}
+
 // Unmark removes date from both lists. Returns true if the store was modified.
 func (s *Store) Unmark(date string) bool {
 	s.mu.Lock()

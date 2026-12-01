@@ -97,19 +97,57 @@ func PromptDate(defaultDate string) (string, error) {
 // with the given message, window title and confirm-button label.
 // Returns the date as a YYYY-MM-DD string on success.
 func PromptDateWith(message, title, button, defaultDate string) (string, error) {
+	input, err := PromptText(message, title, button, defaultDate)
+	if err != nil {
+		return "", err
+	}
+	return parseDate(input)
+}
+
+// PromptText opens an osascript dialog with a text field, using the given message,
+// window title, confirm-button label and prefilled answer.
+// Returns the trimmed answer, or an error if the user cancels.
+func PromptText(message, title, button, defaultAnswer string) (string, error) {
 	script := fmt.Sprintf(
 		`display dialog %q default answer %q with title %q buttons {"Cancel", %q} default button %q`,
-		message, defaultDate, title, button, button,
+		message, defaultAnswer, title, button, button,
 	)
 	out, err := exec.Command("osascript", "-e", script).Output()
 	if err != nil {
-		return "", fmt.Errorf("config: date prompt cancelled: %w", err)
+		return "", fmt.Errorf("config: prompt cancelled: %w", err)
 	}
 	_, after, found := strings.Cut(strings.TrimSpace(string(out)), "text returned:")
 	if !found {
 		return "", fmt.Errorf("config: unexpected osascript output: %s", string(out))
 	}
-	input := strings.TrimSpace(after)
+	return strings.TrimSpace(after), nil
+}
+
+// ParseDateRange parses either a single date ("DD/MM/YYYY") or a range
+// ("DD/MM/YYYY - DD/MM/YYYY"; an en dash, em dash or the word "to" also separate).
+// Returns both ends as YYYY-MM-DD strings; a single date returns from == to.
+// The end of a range must not be before its start.
+func ParseDateRange(input string) (from, to string, err error) {
+	normalized := strings.NewReplacer("–", "-", "—", "-", " to ", "-").Replace(strings.ToLower(input))
+	start, end, isRange := strings.Cut(normalized, "-")
+	if from, err = parseDate(start); err != nil {
+		return "", "", err
+	}
+	if !isRange {
+		return from, from, nil
+	}
+	if to, err = parseDate(end); err != nil {
+		return "", "", err
+	}
+	if to < from {
+		return "", "", fmt.Errorf("config: end date %s is before start date %s", to, from)
+	}
+	return from, to, nil
+}
+
+// parseDate converts a DD/MM/YYYY date to a YYYY-MM-DD string.
+func parseDate(input string) (string, error) {
+	input = strings.TrimSpace(input)
 	t, err := time.Parse("02/01/2006", input)
 	if err != nil {
 		return "", fmt.Errorf("config: invalid date %q — use DD/MM/YYYY", input)
