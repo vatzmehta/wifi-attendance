@@ -126,23 +126,25 @@ func PromptText(message, title, button, defaultAnswer string) (string, error) {
 // ParseDateRange parses either a single date ("DD/MM/YYYY") or a range
 // ("DD/MM/YYYY - DD/MM/YYYY"; an en dash, em dash or the word "to" also separate).
 // Returns both ends as YYYY-MM-DD strings; a single date returns from == to.
+// isRange reports whether a range was typed, so that a one-day range
+// ("05/10/2026 - 05/10/2026") can be told apart from a single date.
 // The end of a range must not be before its start.
-func ParseDateRange(input string) (from, to string, err error) {
+func ParseDateRange(input string) (from, to string, isRange bool, err error) {
 	normalized := strings.NewReplacer("–", "-", "—", "-", " to ", "-").Replace(strings.ToLower(input))
-	start, end, isRange := strings.Cut(normalized, "-")
+	start, end, cut := strings.Cut(normalized, "-")
 	if from, err = parseDate(start); err != nil {
-		return "", "", err
+		return "", "", false, err
 	}
-	if !isRange {
-		return from, from, nil
+	if !cut {
+		return from, from, false, nil
 	}
 	if to, err = parseDate(end); err != nil {
-		return "", "", err
+		return "", "", false, err
 	}
 	if to < from {
-		return "", "", fmt.Errorf("config: end date %s is before start date %s", to, from)
+		return "", "", false, fmt.Errorf("config: end date %s is before start date %s", to, from)
 	}
-	return from, to, nil
+	return from, to, true, nil
 }
 
 // parseDate converts a DD/MM/YYYY date to a YYYY-MM-DD string.

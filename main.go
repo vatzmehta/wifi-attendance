@@ -124,6 +124,7 @@ func onReady() {
 	mTodayLeave := mDaysOff.AddSubMenuItem("Mark Today as Leave", "")
 	mDateHoliday := mDaysOff.AddSubMenuItem("Mark Holiday for Date or Range…", "A date or a range of dates, from the start of this month to 3 months ahead")
 	mDateLeave := mDaysOff.AddSubMenuItem("Mark Leave for Date or Range…", "A date or a range of dates, from the start of this month to 3 months ahead")
+	mRemoveRange := mDaysOff.AddSubMenuItem("Remove Holidays & Leaves for Date or Range…", "Remove every holiday and leave marked on a date or in a range of dates")
 	mDaysOffHeader := mDaysOff.AddSubMenuItem("Marked dates (click to remove):", "")
 	mDaysOffHeader.Disable()
 	daysOffRows := make([]*systray.MenuItem, maxDaysOffRows)
@@ -300,55 +301,103 @@ func onReady() {
 		updateMenu()
 	}
 
-	// promptDayOff asks for a date or a date range and marks it if it falls inside the
-	// allowed window. A range marks only its weekdays, after a confirmation, and leaves
-	// dates already marked as the other kind untouched.
-	promptDayOff := func(kind policy.OffKind) {
-		nowIST := time.Now().In(ist)
-		label := offKindLabel(kind)
-		input, err := config.PromptText(
-			fmt.Sprintf("Enter a date (DD/MM/YYYY) or a range (DD/MM/YYYY - DD/MM/YYYY) to mark as %s:", strings.ToLower(label)),
-			"Mark "+label, "Mark", nowIST.Format("02/01/2006"))
-		if err != nil {
-			return
+	// unmarkDaysOff removes the holiday or leave on one or more dates and refreshes the menu.
+	unmarkDaysOff := func(dates ...string) {
+		modified := false
+		for _, date := range dates {
+			if off.Unmark(date) {
+				modified = true
+			}
 		}
-		start, end, err := config.ParseDateRange(input)
+		if modified {
+			if saveErr := off.Save(); saveErr != nil {
+				fmt.Fprintf(os.Stderr, "daysoff save error: %v\n", saveErr)
+			}
+		}
+		updateMenu()
+	}
+
+	// promptDateRange asks for a date or a date range and returns it if it falls inside
+	// the allowed window. verb names the action in the alert, e.g. "marked".
+	promptDateRange := func(message, title, button, verb string) (start, end string, isRange, ok bool) {
+		nowIST := time.Now().In(ist)
+		input, err := config.PromptText(message, title, button, nowIST.Format("02/01/2006"))
+		if err != nil {
+			return "", "", false, false
+		}
+		start, end, isRange, err = config.ParseDateRange(input)
 		if err != nil {
 			config.ShowAlert("Enter a date as DD/MM/YYYY, or a range as DD/MM/YYYY - DD/MM/YYYY with the earlier date first.")
-			return
+			return "", "", false, false
 		}
 		from, to := daysOffWindow(nowIST)
 		if start < from || end > to {
-			config.ShowAlert(fmt.Sprintf("Holidays and leaves can only be marked from %s (start of this month) to %s (3 months from today).",
-				prettyDate(from), prettyDate(to)))
+			config.ShowAlert(fmt.Sprintf("Holidays and leaves can only be %s from %s (start of this month) to %s (3 months from today).",
+				verb, prettyDate(from), prettyDate(to)))
+			return "", "", false, false
+		}
+		return start, end, isRange, true
+	}
+
+	// promptDayOff asks for a date or a date range and marks it. A single date is marked
+	// as is. A range, even of one day, marks only its weekdays that are not marked yet,
+	// after a confirmation.
+	promptDayOff := func(kind policy.OffKind) {
+		label := offKindLabel(kind)
+		start, end, isRange, ok := promptDateRange(
+			fmt.Sprintf("Enter a date (DD/MM/YYYY) or a range (DD/MM/YYYY - DD/MM/YYYY) to mark as %s:", strings.ToLower(label)),
+			"Mark "+label, "Mark", "marked")
+		if !ok {
 			return
 		}
-		if start == end {
+		if !isRange {
 			markDayOff(kind, start)
 			return
 		}
-		days, kept := off.RangeToMark(kind, start, end)
+		days, already, kept := off.RangeToMark(kind, start, end)
+		span := prettySpan(start, end)
+		unchanged := unchangedNote(kind, already, kept)
 		if len(days) == 0 {
-			config.ShowAlert(fmt.Sprintf("There are no weekdays to mark between %s and %s.", prettyDate(start), prettyDate(end)))
+			if unchanged == "" {
+				config.ShowAlert(fmt.Sprintf("There are no weekdays to mark, %s.", span))
+			} else {
+				config.ShowAlert(fmt.Sprintf("Nothing to mark, %s: %s.", span, unchanged))
+			}
 			return
 		}
-		noun := "weekdays"
-		if len(days) == 1 {
-			noun = "weekday"
-		}
-		message := fmt.Sprintf("Mark %d %s as %s, %s to %s?",
-			len(days), noun, strings.ToLower(label), prettyDate(start), prettyDate(end))
-		if kept > 0 {
-			otherLabel := offKindLabel(policy.Holiday)
-			if kind == policy.Holiday {
-				otherLabel = offKindLabel(policy.Leave)
-			}
-			message += fmt.Sprintf(" %d already marked as %s will stay as marked.", kept, strings.ToLower(otherLabel))
+		message := fmt.Sprintf("Mark %s as %s, %s?", countOf(len(days), "weekday"), strings.ToLower(label), span)
+		if unchanged != "" {
+			message += fmt.Sprintf(" Unchanged: %s.", unchanged)
 		}
 		if !config.PromptConfirm(message, "Mark") {
 			return
 		}
 		markDayOff(kind, days...)
+	}
+
+	// promptUnmark asks for a date or a date range and removes every holiday and leave
+	// marked in it, after a confirmation.
+	promptUnmark := func() {
+		start, end, _, ok := promptDateRange(
+			"Enter a date (DD/MM/YYYY) or a range (DD/MM/YYYY - DD/MM/YYYY) to remove holidays and leaves from:",
+			"Remove Holidays & Leaves", "Remove", "removed")
+		if !ok {
+			return
+		}
+		entries := off.Between(start, end)
+		span := prettySpan(start, end)
+		if len(entries) == 0 {
+			config.ShowAlert(fmt.Sprintf("No holidays or leaves are marked, %s.", span))
+			return
+		}
+		if !config.PromptConfirm(fmt.Sprintf("Remove %s, %s?", removalSummary(entries), span), "Remove") {
+			return
+		}
+		dates := make([]string, len(entries))
+		for i, e := range entries {
+			dates[i] = e.Date
+		}
+		unmarkDaysOff(dates...)
 	}
 
 	// Initial check
@@ -383,6 +432,8 @@ func onReady() {
 				promptDayOff(policy.Holiday)
 			case <-mDateLeave.ClickedCh:
 				promptDayOff(policy.Leave)
+			case <-mRemoveRange.ClickedCh:
+				promptUnmark()
 			case i := <-rowClicked:
 				if i >= len(listed) {
 					continue
@@ -391,12 +442,7 @@ func onReady() {
 				if !config.PromptConfirm(fmt.Sprintf("Remove %s on %s?", strings.ToLower(offKindLabel(entry.Kind)), prettyDate(entry.Date)), "Remove") {
 					continue
 				}
-				if off.Unmark(entry.Date) {
-					if saveErr := off.Save(); saveErr != nil {
-						fmt.Fprintf(os.Stderr, "daysoff save error: %v\n", saveErr)
-					}
-				}
-				updateMenu()
+				unmarkDaysOff(entry.Date)
 			case <-mLoginItem.ClickedCh:
 				if loginitem.IsEnabled() {
 					_ = loginitem.Disable()
@@ -500,6 +546,58 @@ func prettyDate(iso string) string {
 		return iso
 	}
 	return t.Format("Mon 02 Jan 2006")
+}
+
+// prettySpan formats an inclusive ISO date range for display; a one-day range shows
+// just the date.
+func prettySpan(start, end string) string {
+	if start == end {
+		return prettyDate(start)
+	}
+	return prettyDate(start) + " to " + prettyDate(end)
+}
+
+// countOf formats a count with its noun, e.g. "1 weekday" or "3 weekdays".
+func countOf(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
+}
+
+// unchangedNote describes the weekdays that marking a range as kind leaves alone:
+// already of them are marked as kind, kept as the other kind. Returns "" for none.
+func unchangedNote(kind policy.OffKind, already, kept int) string {
+	other := policy.Holiday
+	if kind == policy.Holiday {
+		other = policy.Leave
+	}
+	var parts []string
+	if already > 0 {
+		parts = append(parts, fmt.Sprintf("%d already marked as %s", already, strings.ToLower(offKindLabel(kind))))
+	}
+	if kept > 0 {
+		parts = append(parts, fmt.Sprintf("%d already marked as %s", kept, strings.ToLower(offKindLabel(other))))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// removalSummary counts entries by kind, e.g. "1 holiday and 2 leaves".
+func removalSummary(entries []daysoff.Entry) string {
+	holidays := 0
+	for _, e := range entries {
+		if e.Kind == policy.Holiday {
+			holidays++
+		}
+	}
+	var parts []string
+	if holidays > 0 {
+		parts = append(parts, countOf(holidays, "holiday"))
+	}
+	if leaves := len(entries) - holidays; leaves > 0 {
+		parts = append(parts, countOf(leaves, "leave"))
+	}
+	return strings.Join(parts, " and ")
 }
 
 func loadIcon() []byte {

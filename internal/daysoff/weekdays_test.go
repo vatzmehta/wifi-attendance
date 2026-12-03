@@ -78,14 +78,15 @@ func TestWeekdays(t *testing.T) {
 
 func TestRangeToMark(t *testing.T) {
 	tests := []struct {
-		name      string
-		holidays  []string
-		leaves    []string
-		kind      policy.OffKind
-		from      string
-		to        string
-		wantDates []string
-		wantKept  int
+		name        string
+		holidays    []string
+		leaves      []string
+		kind        policy.OffKind
+		from        string
+		to          string
+		wantDates   []string
+		wantAlready int
+		wantKept    int
 	}{
 		{
 			name: "nothing marked yet",
@@ -113,11 +114,30 @@ func TestRangeToMark(t *testing.T) {
 			wantKept:  1,
 		},
 		{
-			name:   "dates already marked as the same kind are not counted as kept",
+			name:   "dates already marked as the same kind are skipped and counted as already",
 			leaves: []string{"2026-12-22"},
 			kind:   policy.Leave,
 			from:   "2026-12-21", to: "2026-12-23",
-			wantDates: []string{"2026-12-21", "2026-12-22", "2026-12-23"},
+			wantDates:   []string{"2026-12-21", "2026-12-23"},
+			wantAlready: 1,
+		},
+		{
+			name:     "a range with both kinds already inside it",
+			holidays: []string{"2026-12-25"},
+			leaves:   []string{"2026-12-21", "2026-12-22"},
+			kind:     policy.Leave,
+			from:     "2026-12-21", to: "2026-12-25",
+			wantDates:   []string{"2026-12-23", "2026-12-24"},
+			wantAlready: 2,
+			wantKept:    1,
+		},
+		{
+			name:   "every weekday already marked as the same kind",
+			leaves: []string{"2026-12-24", "2026-12-25"},
+			kind:   policy.Leave,
+			from:   "2026-12-24", to: "2026-12-27",
+			wantDates:   nil,
+			wantAlready: 2,
 		},
 		{
 			name:     "every weekday already marked as the other kind",
@@ -138,10 +158,10 @@ func TestRangeToMark(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := &daysoff.Store{Holidays: tt.holidays, Leaves: tt.leaves}
-			dates, kept := s.RangeToMark(tt.kind, tt.from, tt.to)
-			if !reflect.DeepEqual(dates, tt.wantDates) || kept != tt.wantKept {
-				t.Errorf("RangeToMark(%q, %q, %q) = %v, %d; want %v, %d",
-					tt.kind, tt.from, tt.to, dates, kept, tt.wantDates, tt.wantKept)
+			dates, already, kept := s.RangeToMark(tt.kind, tt.from, tt.to)
+			if !reflect.DeepEqual(dates, tt.wantDates) || already != tt.wantAlready || kept != tt.wantKept {
+				t.Errorf("RangeToMark(%q, %q, %q) = %v, %d, %d; want %v, %d, %d",
+					tt.kind, tt.from, tt.to, dates, already, kept, tt.wantDates, tt.wantAlready, tt.wantKept)
 			}
 			if !reflect.DeepEqual(s.Holidays, tt.holidays) || !reflect.DeepEqual(s.Leaves, tt.leaves) {
 				t.Errorf("RangeToMark changed the store: holidays %v, leaves %v", s.Holidays, s.Leaves)
