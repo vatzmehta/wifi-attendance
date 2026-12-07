@@ -12,6 +12,8 @@ A macOS menu bar app that automatically tracks office attendance by detecting yo
 - Warns (`⚠`) when you need to attend more than 80% of remaining working days to hit the monthly target
 - All calculations are month-to-date, weekdays only (Mon–Fri), in IST
 - Holidays and leaves you mark are excluded from working days
+- Mark one date (`05/10/2026`) or a whole range (`05/10/2026 - 09/10/2026`) at once; a range marks its weekdays that are not marked yet, skips Saturdays and Sundays, and keeps any holiday already marked inside a leave (and vice versa)
+- Remove the holidays and leaves on a date or in a whole range the same way, or click a marked date to remove just that one
 - **History** lists the last 12 months with their totals; hover a month to see its day-by-day calendar
 
 ## Policy
@@ -45,8 +47,9 @@ History ▸
 Holidays & Leaves ▸
   Mark Today as Holiday
   Mark Today as Leave
-  Mark Holiday for Date…
-  Mark Leave for Date…
+  Mark Holiday for Date or Range…
+  Mark Leave for Date or Range…
+  Remove Holidays & Leaves for Date or Range…
   Marked dates (click to remove):
   Holiday · Fri 02 Oct 2026
   Leave · Fri 18 Sep 2026
